@@ -190,8 +190,10 @@ TEST_CASE("Encrypted speech: the receiver removes the transmitter's keystream",
         t.half[0] = t.half[1] = TETRA_HALF_TCH;
         t.bits = soft.data();
 
-        /* without the keystream: other frames */
-        tetra_speech_decode(&ws, &t, &sp);
+        /* without the keystream: the parity is of the bits as sent
+         * (encryption before channel coding, EN 300 392-7 6.7.1.3), so the
+         * frames pass, but they are other frames */
+        REQUIRE(tetra_speech_decode(&ws, &t, &sp) == 2);
         REQUIRE(std::memcmp(sp.bits[0], a.data(), 137) != 0);
 
         t.cipher_keystream = k.data();
@@ -209,5 +211,57 @@ TEST_CASE("Encrypted speech: the receiver removes the transmitter's keystream",
         t.bits = slot;
         REQUIRE(tetra_speech_decode(&ws, &t, &sp) == 1);
         REQUIRE(std::memcmp(sp.bits[1], b.data(), 137) == 0);
+        t.cipher_keystream = nullptr;
+        REQUIRE(tetra_speech_decode(&ws, &t, &sp) == 1);
+        REQUIRE(std::memcmp(sp.bits[1], b.data(), 137) != 0);
+    }
+}
+
+TEST_CASE("Speech keystream bit k goes on codec bit k of its frame",
+          "[speech][encryption]")
+{
+    /* the upper MAC encrypts the frames as the codec gives them (B1 first),
+     * before the channel coder orders the bits (EN 300 392-7 6.7.1.3) */
+    bits_t a = random_bits(137, 77), b = random_bits(137, 78);
+    const unsigned ks_at[] = { 0, 1, 50, 136, 137, 138, 200, 273 };
+
+    for (unsigned k : ks_at) {
+        uint8_t ks[353] = {};
+        uint8_t t4c[432], t4p[432];
+        bits_t a2 = a, b2 = b;
+
+        ks[k] = 1;
+        if (k < 137)
+            a2[k] ^= 1;
+        else
+            b2[k - 137] ^= 1;
+        /* TX: the same as the clear coding of the frame with that bit flipped */
+        tetra_speech_encode_slot_cipher(a.data(), b.data(), ks, t4c);
+        tetra_speech_encode_slot(a2.data(), b2.data(), t4p);
+        REQUIRE(std::memcmp(t4c, t4p, sizeof(t4c)) == 0);
+
+        /* RX: the clear slot with that keystream flips exactly that bit */
+        uint8_t t4[432];
+        struct tetra_traffic t{};
+        struct tetra_speech sp;
+        tetra_speech_encode_slot(a.data(), b.data(), t4);
+        std::vector<int8_t> soft = to_soft(t4, 432);
+        t.half[0] = t.half[1] = TETRA_HALF_TCH;
+        t.bits = soft.data();
+        t.cipher_keystream = ks;
+        REQUIRE(tetra_speech_decode(&ws, &t, &sp) == 2);
+        REQUIRE(std::memcmp(sp.bits[0], a2.data(), 137) == 0);
+        REQUIRE(std::memcmp(sp.bits[1], b2.data(), 137) == 0);
+    }
+
+    /* the second half alone: KSS(216 + k) on bit k */
+    for (unsigned k : { 0u, 5u, 136u }) {
+        uint8_t ks[353] = {}, h4c[216], h4p[216];
+        bits_t b2 = b;
+        ks[216 + k] = 1;
+        b2[k] ^= 1;
+        tetra_speech_encode_half_cipher(b.data(), ks, h4c);
+        tetra_speech_encode_half(b2.data(), h4p);
+        REQUIRE(std::memcmp(h4c, h4p, sizeof(h4c)) == 0);
     }
 }

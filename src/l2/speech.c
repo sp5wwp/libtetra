@@ -230,8 +230,6 @@ static void decode_t3(const struct layout *l, struct tetra_speech_ws *ws)
 }
 
 /* Matrix interleaving of clause 5.5.3: C4(i * 24 + j) = C3(j * 18 + i). */
-static void speech_apply_cipher(const struct layout *l, uint8_t *t2,
-                                unsigned frame, const uint8_t *keystream);
 
 void tetra_speech_encode_slot(const uint8_t *a, const uint8_t *b,
                               uint8_t *type4)
@@ -244,18 +242,27 @@ void tetra_speech_encode_half(const uint8_t *a, uint8_t *type4)
     tetra_speech_encode_half_cipher(a, NULL, type4);
 }
 
-/* the parity is of the clear frames, the keystream goes on the speech bits
- * of type 2, as tetra_speech_decode() removes it */
+/* encryption comes before the channel coding (EN 300 392-7 clauses 6.1 and
+ * 6.7.1.3): the upper MAC encrypts the speech frames as the codec gives
+ * them, bit B1 first, KSS(0..136) the first frame, KSS(137..273) the second.
+ * The channel coder then orders them and calculates the parity over the
+ * encrypted bits. */
+static void frame_cipher(uint8_t *f, const uint8_t *src, const uint8_t *keystream)
+{
+    for (unsigned i = 0; i < TETRA_SPEECH_BITS; i++)
+        f[i] = (uint8_t)((src[i] ^ (keystream ? keystream[i] : 0)) & 1u);
+}
+
 void tetra_speech_encode_slot_cipher(const uint8_t *a, const uint8_t *b,
                                      const uint8_t *keystream, uint8_t *type4)
 {
-    uint8_t t2[286], t3[432];
+    uint8_t t2[286], t3[432], ea[TETRA_SPEECH_BITS], eb[TETRA_SPEECH_BITS];
 
-    frames_to_t2(&full, a, b, t2);
-    if (keystream) {
-        speech_apply_cipher(&full, t2, 0, keystream);
-        speech_apply_cipher(&full, t2, 1, keystream + TETRA_SPEECH_BITS);
-    }
+    frame_cipher(ea, a, keystream);
+    frame_cipher(eb, b, keystream ? keystream + TETRA_SPEECH_BITS : NULL);
+    frames_to_t2(&full, ea, eb, t2);
+    memset(ea, 0, sizeof(ea));
+    memset(eb, 0, sizeof(eb));
     encode_t3(&full, t2, t3);
     for (unsigned i = 0; i < 18; i++) {
         for (unsigned j = 0; j < 24; j++)
@@ -266,24 +273,22 @@ void tetra_speech_encode_slot_cipher(const uint8_t *a, const uint8_t *b,
 void tetra_speech_encode_half_cipher(const uint8_t *a, const uint8_t *keystream,
                                      uint8_t *type4)
 {
-    uint8_t t2[145], t3[216];
+    uint8_t t2[145], t3[216], ea[TETRA_SPEECH_BITS];
 
-    frames_to_t2(&half, a, NULL, t2);
-    if (keystream) /* block 2 alone: from KSS(216), as on reception */
-        speech_apply_cipher(&half, t2, 0, keystream + 216);
+    /* block 2 alone: from KSS(216), as on reception */
+    frame_cipher(ea, a, keystream ? keystream + 216 : NULL);
+    frames_to_t2(&half, ea, NULL, t2);
+    memset(ea, 0, sizeof(ea));
     encode_t3(&half, t2, t3);
     tetra_interleave(t3, type4, 216, 101);
 }
 
-static void speech_apply_cipher(const struct layout *l, uint8_t *t2,
-                                unsigned frame, const uint8_t *keystream)
+/* the received frames, decrypted in place */
+static void frames_decipher(uint8_t *f, const uint8_t *keystream)
 {
-    if (!keystream)
-        return;
-    for (unsigned i = 0; i < TETRA_SPEECH_BITS; i++) {
-        unsigned pos = t2_pos(l, frame, speech_order[i] - 1);
-        t2[pos] ^= keystream[i] & 1u;
-    }
+    if (keystream)
+        for (unsigned i = 0; i < TETRA_SPEECH_BITS; i++)
+            f[i] ^= keystream[i] & 1u;
 }
 
 static bool speech_decode_slot_cipher(struct tetra_speech_ws *ws,
@@ -296,12 +301,14 @@ static bool speech_decode_slot_cipher(struct tetra_speech_ws *ws,
             ws->t3[j * 18 + i] = type4[i * 24 + j];
     }
     decode_t3(&full, ws);
-    if (keystream) {
-        speech_apply_cipher(&full, ws->t2, 0, keystream);
-        speech_apply_cipher(&full, ws->t2, 1, keystream + TETRA_SPEECH_BITS);
-    }
+    /* the parity is of the bits as sent, encrypted or not: checked first */
+    bool ok = check_parity(&full, ws->t2);
     t2_to_frames(&full, ws->t2, a, b);
-    return check_parity(&full, ws->t2);
+    if (keystream) {
+        frames_decipher(a, keystream);
+        frames_decipher(b, keystream + TETRA_SPEECH_BITS);
+    }
+    return ok;
 }
 
 static bool speech_decode_half_cipher(struct tetra_speech_ws *ws,
@@ -310,9 +317,10 @@ static bool speech_decode_half_cipher(struct tetra_speech_ws *ws,
 {
     tetra_deinterleave_soft(type4, ws->t3, 216, 101);
     decode_t3(&half, ws);
-    speech_apply_cipher(&half, ws->t2, 0, keystream);
+    bool ok = check_parity(&half, ws->t2); /* of the bits as sent */
     t2_to_frames(&half, ws->t2, a, NULL);
-    return check_parity(&half, ws->t2);
+    frames_decipher(a, keystream);
+    return ok;
 }
 
 bool tetra_speech_decode_slot(struct tetra_speech_ws *ws, const int8_t *type4,
