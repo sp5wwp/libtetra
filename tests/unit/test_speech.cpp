@@ -174,3 +174,40 @@ TEST_CASE("Speech decoding of real TMO traffic passes the CRC",
         REQUIRE_FALSE(sp.bfi[1]);
     }
 }
+
+TEST_CASE("Encrypted speech: the receiver removes the transmitter's keystream",
+          "[speech][encryption]")
+{
+    for (uint32_t seed = 1; seed < 10; seed++) {
+        bits_t a = random_bits(137, seed), b = random_bits(137, seed + 50);
+        bits_t k = random_bits(353, seed * 977);
+        uint8_t t4[432];
+        struct tetra_traffic t{};
+        struct tetra_speech sp;
+
+        tetra_speech_encode_slot_cipher(a.data(), b.data(), k.data(), t4);
+        std::vector<int8_t> soft = to_soft(t4, 432);
+        t.half[0] = t.half[1] = TETRA_HALF_TCH;
+        t.bits = soft.data();
+
+        /* without the keystream: other frames */
+        tetra_speech_decode(&ws, &t, &sp);
+        REQUIRE(std::memcmp(sp.bits[0], a.data(), 137) != 0);
+
+        t.cipher_keystream = k.data();
+        REQUIRE(tetra_speech_decode(&ws, &t, &sp) == 2);
+        REQUIRE(std::memcmp(sp.bits[0], a.data(), 137) == 0);
+        REQUIRE(std::memcmp(sp.bits[1], b.data(), 137) == 0);
+
+        /* the second half alone, first half stolen */
+        uint8_t h4[216];
+        int8_t slot[432] = {};
+        tetra_speech_encode_half_cipher(b.data(), k.data(), h4);
+        for (unsigned i = 0; i < 216; i++)
+            slot[216 + i] = h4[i] ? 64 : -64;
+        t.half[0] = TETRA_HALF_STOLEN_C;
+        t.bits = slot;
+        REQUIRE(tetra_speech_decode(&ws, &t, &sp) == 1);
+        REQUIRE(std::memcmp(sp.bits[1], b.data(), 137) == 0);
+    }
+}

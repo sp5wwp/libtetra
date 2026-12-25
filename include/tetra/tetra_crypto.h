@@ -100,6 +100,50 @@ bool tetra_tea_generate(enum tetra_tea_algorithm algorithm, uint32_t iv,
                         const uint8_t key[TETRA_TEA_KEY_BYTES],
                         size_t output_len, uint8_t *output);
 
+/**
+ * Encrypt or decrypt bits in place: XOR KSS(kss) .. KSS(kss + n - 1) of the
+ * keystream for iv into bits start .. start + n - 1 of buf (MSB first).
+ * This is how both directions apply the cipher to the type-1 bits of a
+ * slot, before channel coding on transmission and after it on reception.
+ *
+ * @param algorithm generator to use.
+ * @param iv 29-bit IV: in TMO from tetra_tea_build_iv(), in DMO the TVP.
+ * @param key 80-bit encryption key (ECK).
+ * @param buf packed bits.
+ * @param start first bit of buf to change.
+ * @param n number of bits.
+ * @param kss first keystream bit to use. kss + n must not exceed 432.
+ * @return true on success.
+ */
+bool tetra_tea_xor_bits(enum tetra_tea_algorithm algorithm, uint32_t iv,
+                        const uint8_t key[TETRA_TEA_KEY_BYTES], uint8_t *buf,
+                        unsigned start, unsigned n, unsigned kss);
+
+/**
+ * The first n keystream bits for iv, one bit per byte: the form of
+ * tetra_traffic.cipher_keystream and of the speech coder's keystream
+ * (n = TETRA_TCH_KSS_BITS for a traffic slot).
+ *
+ * @return true on success. n must not exceed 432.
+ */
+bool tetra_tea_keystream_bits(enum tetra_tea_algorithm algorithm, uint32_t iv,
+                              const uint8_t key[TETRA_TEA_KEY_BYTES], unsigned n,
+                              uint8_t *bits);
+
+/**
+ * DMO: derive the encryption key from a static cipher key (SCK) with TB6
+ * (EN 300 396-6 clause A.3.1).
+ *
+ * @param sck 80-bit static cipher key, in network byte order.
+ * @param cn 12-bit carrier number of the DM channel.
+ * @param ssi 24-bit SSI of the calling party: the source of the DM-SETUP,
+ *            DM-SDS or other transmission.
+ * @param eck receives the derived 80-bit key.
+ * @return true on success; false for invalid fields or pointers.
+ */
+bool tetra_tb6(const uint8_t sck[TETRA_TEA_KEY_BYTES], uint16_t cn, uint32_t ssi,
+               uint8_t eck[TETRA_TEA_KEY_BYTES]);
+
 #endif /* TETRA_ENABLE_CRYPTO */
 
 #ifdef __cplusplus

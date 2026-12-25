@@ -141,6 +141,24 @@ void tetra_speech_encode_slot(const uint8_t *a, const uint8_t *b,
  */
 void tetra_speech_encode_half(const uint8_t *a, uint8_t *type4);
 
+/**
+ * \brief tetra_speech_encode_slot() with air interface encryption.
+ *
+ * @param keystream: the keystream of the slot, 353 bits one per byte
+ * (tetra_tea_keystream_bits()), as tetra_traffic.cipher_keystream. NULL: clear.
+ */
+void tetra_speech_encode_slot_cipher(const uint8_t *a, const uint8_t *b,
+                                     const uint8_t *keystream, uint8_t *type4);
+
+/**
+ * \brief tetra_speech_encode_half() with air interface encryption.
+ *
+ * @param keystream: the keystream of the whole slot as above, block 2 uses
+ * it from KSS(216). NULL: clear.
+ */
+void tetra_speech_encode_half_cipher(const uint8_t *a, const uint8_t *keystream,
+                                     uint8_t *type4);
+
 #ifdef __cplusplus
 }
 #endif

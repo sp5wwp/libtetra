@@ -29,10 +29,7 @@
 #include "dmo_int.h"
 
 #if TETRA_ENABLE_CRYPTO
-#include "crypto/taa1.h"
-
 #define TVP_MASK 0x1fffffffu
-#define KSS_MAX 432
 
 void tetra_dmo_set_key_provider(struct tetra_dmo_rx *rx,
                                 tetra_dmo_key_provider provider, void *user)
@@ -52,40 +49,22 @@ static bool dmo_eck(struct tetra_dmo_rx *rx, unsigned key_no, unsigned ksg,
                     uint32_t ssi, enum tetra_tea_algorithm *alg,
                     uint8_t eck[TETRA_TEA_KEY_BYTES])
 {
-    uint8_t ck[TETRA_TEA_KEY_BYTES], cn[2], s[3];
+    uint8_t ck[TETRA_TEA_KEY_BYTES];
     bool ok;
 
     if (!rx->crypt.provider || !rx->crypt.have_cn || ksg > 2 || key_no > 29)
         return false;
     *alg = ksg == 0 ? TETRA_TEA1 : ksg == 1 ? TETRA_TEA2 : TETRA_TEA3;
-    ok = rx->crypt.provider(rx->crypt.user, key_no + 1, *alg, ck);
-    if (ok) {
-        cn[0] = (uint8_t)(rx->crypt.cn >> 8);
-        cn[1] = (uint8_t)rx->crypt.cn;
-        s[0] = (uint8_t)(ssi >> 16);
-        s[1] = (uint8_t)(ssi >> 8);
-        s[2] = (uint8_t)ssi;
-        tb6(ck, cn, s, eck);
-    }
+    ok = rx->crypt.provider(rx->crypt.user, key_no + 1, *alg, ck) &&
+         tetra_tb6(ck, rx->crypt.cn, ssi & 0xffffff, eck);
     memset(ck, 0, sizeof(ck));
     return ok;
 }
 
-/* XOR KSS(off .. off + n - 1) of the slot into the bits start .. start + n - 1 */
 static bool dmo_xor(enum tetra_tea_algorithm alg, const uint8_t eck[TETRA_TEA_KEY_BYTES],
                     uint32_t tvp, uint8_t *buf, unsigned start, unsigned n, unsigned off)
 {
-    uint8_t ks[(KSS_MAX + 7) / 8];
-
-    if (off + n > KSS_MAX)
-        return false;
-    if (!tetra_tea_generate(alg, tvp & TVP_MASK, eck, (off + n + 7) / 8, ks))
-        return false;
-    for (unsigned i = 0; i < n; i++)
-        if (bit_at(ks, off + i))
-            buf[(start + i) >> 3] ^= (uint8_t)(0x80u >> ((start + i) & 7));
-    memset(ks, 0, sizeof(ks));
-    return true;
+    return tetra_tea_xor_bits(alg, tvp & TVP_MASK, eck, buf, start, n, off);
 }
 
 /*
@@ -228,21 +207,16 @@ void dmo_crypt_stch(struct tetra_dmo_rx *rx, struct tetra_dmo_hdr *h)
 const uint8_t *dmo_crypt_traffic(struct tetra_dmo_rx *rx)
 {
     enum tetra_tea_algorithm alg;
-    uint8_t eck[TETRA_TEA_KEY_BYTES], ks[(353 + 7) / 8];
+    uint8_t eck[TETRA_TEA_KEY_BYTES];
     uint32_t tvp;
     bool ok;
 
     if (!rx->crypt.tvp_valid || !dmo_slot_tvp(rx, &tvp) ||
         !dmo_eck(rx, rx->crypt.key_no, rx->crypt.ksg, rx->crypt.ssi, &alg, eck))
         return NULL;
-    ok = tetra_tea_generate(alg, tvp, eck, sizeof(ks), ks);
+    ok = tetra_tea_keystream_bits(alg, tvp, eck, 353 /* TETRA_TCH_KSS_BITS */, rx->crypt.ks);
     memset(eck, 0, sizeof(eck));
-    if (!ok)
-        return NULL;
-    for (unsigned i = 0; i < 353; i++)
-        rx->crypt.ks[i] = (uint8_t)bit_at(ks, i);
-    memset(ks, 0, sizeof(ks));
-    return rx->crypt.ks;
+    return ok ? rx->crypt.ks : NULL;
 }
 
 #else /* without encryption: nothing is decrypted */

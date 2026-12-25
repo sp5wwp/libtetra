@@ -112,6 +112,7 @@ if(TETRA_ENABLE_CRYPTO)
         src/crypto/tea2.c
         src/crypto/tea3.c
         src/crypto/tb5.c
+        src/crypto/tea_bits.c
         src/crypto/ta61.c
         src/crypto/hurdle.c
         src/crypto/taa1.c

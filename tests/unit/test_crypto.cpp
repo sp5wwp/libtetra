@@ -3,8 +3,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <array>
 #include <cstdint>
+#include <cstring>
 
 #include <tetra/tetra_crypto.h>
+extern "C" {
+#include "crypto/taa1.h"
+}
 
 TEST_CASE("TEA1/2/3 keystreams match Osmocom reference outputs", "[crypto][tea][oracle]")
 {
@@ -134,4 +138,52 @@ TEST_CASE("TA61 recovers the SSI from the encrypted short identity",
 
     REQUIRE_FALSE(tetra_ta61_decrypt_ssi(cck, 0xc40a49u, nullptr));
     REQUIRE_FALSE(tetra_ta61_decrypt_ssi(nullptr, 0xc40a49u, &ssi));
+}
+
+TEST_CASE("TB6 derives the DMO key as the Osmocom primitive", "[crypto][tb6][oracle]")
+{
+    uint8_t sck[TETRA_TEA_KEY_BYTES] = { 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x32 };
+    const uint16_t cns[] = { 0, 1345, 0xfff };
+    const uint32_t ssis[] = { 0, 2002, 0xabcdef, 0xffffff };
+
+    for (uint16_t cn : cns) {
+        for (uint32_t ssi : ssis) {
+            uint8_t ours[TETRA_TEA_KEY_BYTES], ref[TETRA_TEA_KEY_BYTES];
+            uint8_t c[2] = { (uint8_t)(cn >> 8), (uint8_t)cn };
+            uint8_t s[3] = { (uint8_t)(ssi >> 16), (uint8_t)(ssi >> 8), (uint8_t)ssi };
+
+            REQUIRE(tetra_tb6(sck, cn, ssi, ours));
+            tb6(sck, c, s, ref);
+            REQUIRE(std::memcmp(ours, ref, sizeof(ref)) == 0);
+        }
+    }
+    uint8_t eck[TETRA_TEA_KEY_BYTES];
+    REQUIRE_FALSE(tetra_tb6(sck, 0x1000, 0, eck));
+    REQUIRE_FALSE(tetra_tb6(sck, 0, 0x1000000, eck));
+}
+
+TEST_CASE("TEA bit XOR uses the keystream from the given KSS", "[crypto][tea]")
+{
+    const uint8_t key[TETRA_TEA_KEY_BYTES] = { 0x5a, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    uint8_t ks[54], bits[432], buf[20] = {}, orig[20];
+
+    REQUIRE(tetra_tea_generate(TETRA_TEA2, 0x1234567, key, sizeof(ks), ks));
+    REQUIRE(tetra_tea_keystream_bits(TETRA_TEA2, 0x1234567, key, 432, bits));
+    for (unsigned i = 0; i < 432; i++)
+        REQUIRE(bits[i] == ((ks[i >> 3] >> (7 - (i & 7))) & 1));
+
+    for (unsigned i = 0; i < sizeof(buf); i++)
+        buf[i] = (uint8_t)(i * 37);
+    std::memcpy(orig, buf, sizeof(buf));
+    /* bits 13..112 with KSS(216..315) */
+    REQUIRE(tetra_tea_xor_bits(TETRA_TEA2, 0x1234567, key, buf, 13, 100, 216));
+    for (unsigned i = 0; i < 160; i++) {
+        unsigned was = (orig[i >> 3] >> (7 - (i & 7))) & 1, now = (buf[i >> 3] >> (7 - (i & 7))) & 1;
+        unsigned want = i >= 13 && i < 113 ? was ^ bits[216 + i - 13] : was;
+        REQUIRE(now == want);
+    }
+    /* and back */
+    REQUIRE(tetra_tea_xor_bits(TETRA_TEA2, 0x1234567, key, buf, 13, 100, 216));
+    REQUIRE(std::memcmp(buf, orig, sizeof(buf)) == 0);
+    REQUIRE_FALSE(tetra_tea_xor_bits(TETRA_TEA2, 0x1234567, key, buf, 0, 100, 400));
 }

@@ -346,6 +346,37 @@ repeater or a gateway. The tests use the generator of the tools
 (`tools/dmo_scenario.c`), which encrypts by the same reading of the
 standard: a check against a real radio is still to be done.
 
+## Transmitting with encryption
+
+Encryption on the air is not allowed everywhere (amateur radio bands, for
+example). Check your licence before you use this.
+
+The TX building blocks leave the PDUs to the application. To encrypt them,
+these functions are used, the same as the receiver uses:
+
+- `tetra_tb6()`: the DMO key from an SCK, the carrier number and the SSI
+  of the calling party (`tetra_tb5()` for TMO)
+- `tetra_tea_xor_bits()`: encrypts type-1 bits in place with the keystream
+  from a given KSS, before channel coding
+- `tetra_tea_keystream_bits()` and `tetra_speech_encode_slot_cipher()`,
+  `tetra_speech_encode_half_cipher()`: encrypted speech, the keystream of
+  the slot as the receiver gets it in `TETRA_EV_TRAFFIC`
+
+For a DMO transmission (EN 300 396-6) the application:
+
+- puts in each SCH/S the encryption state (2: DM-2-A, 3: DM-2-B), the TVP
+  of the slot, the KSG number (0 TEA1, 1 TEA2, 2 TEA3) and the SCK number
+  minus 1
+- counts the TVP up by 1 each slot. The repetitions of DM-SETUP all carry
+  the same TVPS. Slot 1 of frame Y = (X + F) mod 18 + 1 then has TVPS + 1,
+  X being the frame of a DM-SETUP and F its frame countdown
+- encrypts, with the TVP of the slot: the DM-SDU from KSS(0) (DM-2-B: the
+  destination address with KSS(0..23) first, the DM-SDU from KSS(24)),
+  DMAC-FRAG and DMAC-END after their 4 header bits, on the second half of
+  a slot from KSS(216), and the speech. Fill bits stay clear.
+
+`tools/dmo_scenario.c` does this for the tests (`scn_set_crypto()`).
+
 ### Identity decryption (TA61)
 
 On networks that encrypt identities, the SSI in a TMO MAC address is the

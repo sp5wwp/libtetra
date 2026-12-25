@@ -676,7 +676,7 @@ TEST_CASE("DMO receiver leaves DM-2-A data alone without the key", "[dmo][crypto
         REQUIRE(t != "secret");
 }
 
-TEST_CASE("DMO receiver follows the TVP of a DM-2-A call", "[dmo][crypto]")
+TEST_CASE("DMO: encrypted call from transmitter to receiver (DM-2-A, TEA1)", "[dmo][crypto]")
 {
     capture c;
     keyring kr = { test_sck, 0 };
@@ -712,8 +712,16 @@ TEST_CASE("DMO receiver follows the TVP of a DM-2-A call", "[dmo][crypto]")
     /* traffic in slot 1 of the next frames: frame Y has TVPS + 1 in slot 1 */
     REQUIRE(s.fn == setup_fn % 18 + 1);
     REQUIRE(s.fn < 4); /* the test stays away from frames 6, 12 and 18 */
+    /* the transmitter: speech encrypted with the keystream of its slot */
+    uint8_t frames[3][2][137];
     for (unsigned k = 0; k < 3; k++) {
-        scn_tch_pattern(tch, s.fn);
+        uint8_t kbits[353];
+
+        for (unsigned f = 0; f < 2; f++)
+            for (unsigned i = 0; i < 137; i++)
+                frames[k][f][i] = (uint8_t)(((i * 7 + k * 31 + f * 13) >> 2) & 1);
+        REQUIRE(tetra_tea_keystream_bits(TETRA_TEA1, tvps + 1 + 4 * k, s.eck, 353, kbits));
+        tetra_speech_encode_slot_cipher(frames[k][0], frames[k][1], kbits, tch);
         scn_tch(&s, tch);
         for (unsigned i = 0; i < 3; i++)
             scn_idle(&s);
@@ -729,6 +737,20 @@ TEST_CASE("DMO receiver follows the TVP of a DM-2-A call", "[dmo][crypto]")
         REQUIRE(tetra_tea_generate(TETRA_TEA1, tvp, s.eck, sizeof(ks), ks));
         for (unsigned i = 0; i < 353; i++)
             REQUIRE(c.traffic[k].ks[i] == ((ks[i >> 3] >> (7 - (i & 7))) & 1));
+
+        /* and the speech decoder gives the clear frames back */
+        static struct tetra_speech_ws sws;
+        struct tetra_traffic t{};
+        struct tetra_speech sp;
+        std::vector<int8_t> soft;
+        for (uint8_t bit : c.traffic[k].bits)
+            soft.push_back(bit ? 64 : -64);
+        t.half[0] = t.half[1] = TETRA_HALF_TCH;
+        t.bits = soft.data();
+        t.cipher_keystream = c.traffic[k].ks.data();
+        REQUIRE(tetra_speech_decode(&sws, &t, &sp) == 2);
+        REQUIRE(std::memcmp(sp.bits[0], frames[k][0], 137) == 0);
+        REQUIRE(std::memcmp(sp.bits[1], frames[k][1], 137) == 0);
     }
 }
 #endif

@@ -112,34 +112,23 @@ static void put_addr(const struct dmo_scn *s, uint8_t *pdu, unsigned *pos,
 
 #if TETRA_ENABLE_CRYPTO
 #include <tetra/tetra_crypto.h>
-#include "crypto/taa1.h"
 
 void scn_set_crypto(struct dmo_scn *s, uint8_t ksg, uint8_t key_no,
                     const uint8_t sck[10], uint16_t cn)
 {
-    uint8_t k[10], c[2] = { (uint8_t)(cn >> 8), (uint8_t)cn };
-    uint8_t ssi[3] = { (uint8_t)(s->src >> 16), (uint8_t)(s->src >> 8), (uint8_t)s->src };
-
-    memcpy(k, sck, 10);
     s->aie = 2;
     s->ksg = ksg;
     s->key_no = key_no;
-    tb6(k, c, ssi, s->eck);
+    tetra_tb6(sck, cn, s->src, s->eck);
 }
 
 /* DM-2-A, DM-2-B: n bits from KSS(kss), with the TVP of the slot */
 static void scn_encrypt(struct dmo_scn *s, uint8_t *pdu, unsigned start, unsigned n,
                         unsigned kss)
 {
-    uint8_t ks[54];
-
-    if ((s->aie != 2 && s->aie != 3) || !n || kss + n > 432 ||
-        !tetra_tea_generate((enum tetra_tea_algorithm)(s->ksg + 1), s->tvp & 0x1fffffffu, s->eck,
-                            (kss + n + 7) / 8, ks))
-        return;
-    for (unsigned i = 0; i < n; i++)
-        if (bit_at(ks, kss + i))
-            pdu[(start + i) >> 3] ^= (uint8_t)(0x80u >> ((start + i) & 7));
+    if (s->aie == 2 || s->aie == 3)
+        tetra_tea_xor_bits((enum tetra_tea_algorithm)(s->ksg + 1), s->tvp & 0x1fffffffu,
+                           s->eck, pdu, start, n, kss);
 }
 #else
 void scn_set_crypto(struct dmo_scn *s, uint8_t ksg, uint8_t key_no,
