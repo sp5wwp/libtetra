@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include <string.h>
+#include <tetra/tetra_config.h>
 #include <tetra/tetra_coding.h>
 #include <tetra/tetra_tx.h>
 #include "dmo_scenario.h"
@@ -29,6 +30,8 @@ void scn_init(struct dmo_scn *s, scn_slot_cb cb, void *user, uint32_t seed)
 
 static void advance(struct dmo_scn *s)
 {
+    if (s->tvp_run)
+        s->tvp++;
     if (++s->tn > 4) {
         s->tn = 1;
         if (++s->fn > 18)
@@ -107,6 +110,51 @@ static void put_addr(const struct dmo_scn *s, uint8_t *pdu, unsigned *pos,
         bw_put(pdu, pos, s->mni, 24);
 }
 
+#if TETRA_ENABLE_CRYPTO
+#include <tetra/tetra_crypto.h>
+#include "crypto/taa1.h"
+
+void scn_set_crypto(struct dmo_scn *s, uint8_t ksg, uint8_t key_no,
+                    const uint8_t sck[10], uint16_t cn)
+{
+    uint8_t k[10], c[2] = { (uint8_t)(cn >> 8), (uint8_t)cn };
+    uint8_t ssi[3] = { (uint8_t)(s->src >> 16), (uint8_t)(s->src >> 8), (uint8_t)s->src };
+
+    memcpy(k, sck, 10);
+    s->aie = 2;
+    s->ksg = ksg;
+    s->key_no = key_no;
+    tb6(k, c, ssi, s->eck);
+}
+
+/* DM-2-A, DM-2-B: n bits from KSS(kss), with the TVP of the slot */
+static void scn_encrypt(struct dmo_scn *s, uint8_t *pdu, unsigned start, unsigned n,
+                        unsigned kss)
+{
+    uint8_t ks[54];
+
+    if ((s->aie != 2 && s->aie != 3) || !n || kss + n > 432 ||
+        !tetra_tea_generate((enum tetra_tea_algorithm)(s->ksg + 1), s->tvp & 0x1fffffffu, s->eck,
+                            (kss + n + 7) / 8, ks))
+        return;
+    for (unsigned i = 0; i < n; i++)
+        if (bit_at(ks, kss + i))
+            pdu[(start + i) >> 3] ^= (uint8_t)(0x80u >> ((start + i) & 7));
+}
+#else
+void scn_set_crypto(struct dmo_scn *s, uint8_t ksg, uint8_t key_no,
+                    const uint8_t sck[10], uint16_t cn)
+{
+    (void)s; (void)ksg; (void)key_no; (void)sck; (void)cn;
+}
+
+static void scn_encrypt(struct dmo_scn *s, uint8_t *pdu, unsigned start, unsigned n,
+                        unsigned kss)
+{
+    (void)s; (void)pdu; (void)start; (void)n; (void)kss;
+}
+#endif
+
 static unsigned build_sync(struct dmo_scn *s, uint8_t pdu[24],
                            const struct scn_msg *m, bool frag, uint8_t nfrag,
                            unsigned *l3_used)
@@ -124,9 +172,11 @@ static unsigned build_sync(struct dmo_scn *s, uint8_t pdu[24],
     bw_put(pdu, &pos, 0, 2); /* A/B usage */
     bw_put(pdu, &pos, s->tn - 1u, 2);
     bw_put(pdu, &pos, s->fn, 5);
-    bw_put(pdu, &pos, 0, 2); /* no encryption */
-    bw_put(pdu, &pos, 0, 32);
-    bw_put(pdu, &pos, 0, 7);
+    bw_put(pdu, &pos, s->aie, 2);
+    bw_put(pdu, &pos, s->aie ? s->tvp & 0x1fffffffu : 0, 29);
+    bw_put(pdu, &pos, 0, 1);
+    bw_put(pdu, &pos, s->aie ? s->ksg : 0, 4);
+    bw_put(pdu, &pos, s->aie ? s->key_no : 0, 5);
     /* SCH/H */
     bw_put(pdu, &pos, s->comm ? s->relay : 0, 10);
     fillpos = pos;
@@ -135,12 +185,18 @@ static unsigned build_sync(struct dmo_scn *s, uint8_t pdu[24],
     if (frag)
         bw_put(pdu, &pos, nfrag, 4);
     bw_put(pdu, &pos, m->frame_countdown, 2);
+    unsigned dst = s->no_dst ? 0 : pos + 2, kss = 0;
     put_addr(s, pdu, &pos, false);
     bw_put(pdu, &pos, m->msg_type, 5);
+    if (s->aie == 3 && dst) { /* DM-2-B: the destination address first */
+        scn_encrypt(s, pdu, dst, 24, 0);
+        kss = 24;
+    }
 
     avail = 184 - pos;
     n = m->l3_bits < avail ? m->l3_bits : avail;
     bits_copy(pdu, pos, m->l3, 0, n);
+    scn_encrypt(s, pdu, pos + m->sdu_off, n > m->sdu_off ? n - m->sdu_off : 0, kss);
     pos += n;
     if (add_fill(pdu, pos, 184)) {
         unsigned p = fillpos;
@@ -245,6 +301,7 @@ unsigned scn_schf_frag(struct dmo_scn *s, const struct scn_msg *m,
     if (n > 264)
         n = 264;
     bits_copy(pdu, pos, m->l3, offset, n);
+    scn_encrypt(s, pdu, pos, n, 0); /* all but the header, not the fill bits */
     pos += n;
     if (add_fill(pdu, pos, 268)) {
         unsigned p = 3;
@@ -451,7 +508,7 @@ unsigned scn_run_reference(struct dmo_scn *s)
         }
         if (k == 5) {
             /* stolen first half: TPNI without source address */
-            struct scn_msg info = { 21, 0, true, l3, 0 };
+            struct scn_msg info = { 21, 0, true, l3, 0, 0 };
 
             info.l3_bits = scn_l3_info(l3, s->mni, SCN_TPNI_SSI);
             scn_tch_pattern(tch, s->fn);
@@ -479,7 +536,7 @@ unsigned scn_run_reference(struct dmo_scn *s)
 
     /* DM-TX CEASED on STCH + STCH in two traffic slots */
     for (unsigned r = 0; r < 2; r++) {
-        struct scn_msg c = { 15, (uint8_t)(1 - r), false, l3, 0 };
+        struct scn_msg c = { 15, (uint8_t)(1 - r), false, l3, 0, 0 };
 
         c.l3_bits = scn_l3_tx_ceased(l3, 1);
         scn_stch(s, &c, &c, NULL);

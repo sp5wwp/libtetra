@@ -34,6 +34,8 @@ The TEA API exposes keystream generation, TB5 derivation, TA61 identity
 decryption and a TMO receiver key-provider interface. TMO signalling and
 speech can be decrypted when the application provides the correct provisioned
 key, and encrypted MAC identities resolved when it provides the cell CCK.
+DMO signalling, short data and speech of the classes DM-2-A and DM-2-B can be
+decrypted when the application provides the static cipher keys (SCK).
 Not supported: D8PSK/QAM, type 2 DM-REPs, transmitting. Circuit mode data is delivered undecoded.
 
 ## Usage
@@ -309,6 +311,40 @@ continues reporting the encrypted PDU/traffic state without attempting to
 parse ciphertext. The provider is responsible for the relevant CCK/SCK key
 selection. Individual DCK/GCK derivation and key-file parsing are not
 implemented by this interface.
+
+## DMO air-interface decryption
+
+DMO (EN 300 396-6) uses static cipher keys. The application gives an SCK
+provider and the carrier number of the DM channel:
+
+```c
+static bool my_sck(void *user, unsigned sck_no, enum tetra_tea_algorithm alg,
+                   uint8_t ck[TETRA_TEA_KEY_BYTES])
+{
+    /* SCK number sck_no (1 to 30) as sent on the air, for algorithm alg */
+    return lookup_sck(sck_no, alg, ck);
+}
+
+tetra_dmo_set_key_provider(&dmo, my_sck, NULL);
+tetra_dmo_set_carrier(&dmo, cn); /* f = band * 100 MHz + cn * 25 kHz + offset */
+```
+
+The receiver reads the time variant parameter (TVP), the KSG number and the
+SCK number from each DM synchronisation burst, derives the key with TB6
+(SCK, carrier number, SSI of the calling party) and follows the TVP slot by
+slot. Decrypted are:
+
+- DM-2-A: the DM-SDU of DMAC-SYNC and DMAC-DATA, DMAC-FRAG and DMAC-END
+- DM-2-B: also the destination address
+- speech: the keystream comes with `TETRA_EV_TRAFFIC` as in TMO, and
+  `tetra_speech_decode()` removes it
+
+`struct tetra_sds` has `deciphered` set for short data that came encrypted.
+Without the key, the messages are reported as encrypted, as before. Not
+supported: DM-2-C (encrypted addresses), TEA4, encrypted calls through a
+repeater or a gateway. The tests use the generator of the tools
+(`tools/dmo_scenario.c`), which encrypts by the same reading of the
+standard: a check against a real radio is still to be done.
 
 ### Identity decryption (TA61)
 

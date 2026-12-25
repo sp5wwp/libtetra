@@ -17,6 +17,7 @@ struct traffic_rec {
     uint8_t fn;
     enum tetra_half half[2];
     std::vector<uint8_t> bits;
+    std::vector<uint8_t> ks; /* the cipher keystream, empty without */
 };
 
 struct capture {
@@ -72,6 +73,8 @@ void on_event(void *user, const struct tetra_event *ev)
         r.half[1] = ev->u.traffic.half[1];
         for (unsigned i = 0; i < TETRA_TCH_BITS; i++)
             r.bits.push_back(ev->u.traffic.bits[i] > 0);
+        if (ev->u.traffic.cipher_keystream)
+            r.ks.assign(ev->u.traffic.cipher_keystream, ev->u.traffic.cipher_keystream + 353);
         c->traffic.push_back(r);
         break;
     }
@@ -550,3 +553,182 @@ TEST_CASE("DMO receiver reports gateway messages", "[dmo]")
     REQUIRE(c.calls[2].cause == 8);
     REQUIRE(c.chan.back() == TETRA_DMO_FREE);
 }
+
+#if TETRA_ENABLE_CRYPTO
+namespace
+{
+
+const uint8_t test_sck[10] = { 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23 };
+const uint16_t test_cn = 1345; /* 433.625 MHz */
+
+struct keyring {
+    const uint8_t *sck;
+    unsigned asked; /* SCK number of the last request */
+};
+
+bool sck_provider(void *user, unsigned sck_no, enum tetra_tea_algorithm alg,
+                  uint8_t ck[TETRA_TEA_KEY_BYTES])
+{
+    keyring *k = static_cast<keyring *>(user);
+
+    k->asked = sck_no;
+    if (sck_no != 1 || alg == TETRA_TEA3 || !k->sck)
+        return false;
+    std::memcpy(ck, k->sck, TETRA_TEA_KEY_BYTES);
+    return true;
+}
+
+void crypt_rx(capture &c, keyring &kr)
+{
+    struct tetra_rx_config k = promisc();
+
+    k.cb = on_event;
+    k.user = &c;
+    tetra_dmo_init(&c.rx, &k);
+    tetra_dmo_set_key_provider(&c.rx, sck_provider, &kr);
+    tetra_dmo_set_carrier(&c.rx, test_cn);
+}
+
+/* DM-SDS-UDATA in DMAC-SYNC, DM-2-A, twice in two frames, the same TVP */
+void send_sds(capture &c, const char *text, uint8_t aie = 2)
+{
+    struct dmo_scn s;
+    uint8_t l3[512];
+    struct scn_msg m;
+
+    scn_init(&s, on_slot, &c, 0x1234567);
+    scn_set_crypto(&s, 1, 0, test_sck, test_cn); /* TEA2 */
+    s.aie = aie;
+    s.tvp = 0x1ffffff0; /* it wraps around during the message */
+    s.tvp_run = true;
+    for (unsigned i = 0; i < 8; i++)
+        scn_idle(&s);
+    std::memset(&m, 0, sizeof(m));
+    m.msg_type = 22; /* DM-SDS UDATA */
+    m.l3 = l3;
+    m.l3_bits = scn_l3_sds_text(l3, text, true);
+    m.sdu_off = 8;   /* SDS time remaining .. FCS flag */
+    /* the DMAC-SYNC in slots 1 and 3 of two frames, then SCH/F fragments */
+    unsigned used = 0, head = 25, nfrag = (m.l3_bits - head + 263) / 264;
+    for (unsigned f = 0; f < 2; f++) {
+        m.frame_countdown = (uint8_t)(1 - f);
+        while (s.tn != 1)
+            scn_idle(&s);
+        used = scn_dsb_frag(&s, &m, (uint8_t)nfrag);
+        scn_idle(&s);
+        scn_dsb_frag(&s, &m, (uint8_t)nfrag);
+        scn_idle(&s);
+    }
+    REQUIRE(used == head);
+    for (unsigned f = 0, off = used; f < nfrag; f++) {
+        off += scn_schf_frag(&s, &m, off, f == nfrag - 1);
+        for (unsigned i = 0; i < 3; i++)
+            scn_idle(&s);
+    }
+    for (unsigned i = 0; i < 8; i++)
+        scn_idle(&s);
+}
+
+} // namespace
+
+TEST_CASE("DMO receiver decrypts DM-2-A short data", "[dmo][crypto]")
+{
+    capture c;
+    keyring kr = { test_sck, 0 };
+
+    crypt_rx(c, kr);
+    send_sds(c, "Hello over DM-2-A, in two fragments of SCH/F, wrapping the TVP");
+    REQUIRE(kr.asked == 1);
+    REQUIRE(c.texts.size() == 1);
+    REQUIRE(c.texts[0] == "Hello over DM-2-A, in two fragments of SCH/F, wrapping the TVP");
+    REQUIRE(c.sds[0].fcs_ok);
+    REQUIRE(c.sds[0].deciphered);
+    REQUIRE(c.sds[0].src_ssi == 2002);
+}
+
+TEST_CASE("DMO receiver decrypts the address of DM-2-B short data", "[dmo][crypto]")
+{
+    capture c;
+    keyring kr = { test_sck, 0 };
+
+    crypt_rx(c, kr);
+    send_sds(c, "DM-2-B hides the destination", 3);
+    REQUIRE(c.texts.size() == 1);
+    REQUIRE(c.texts[0] == "DM-2-B hides the destination");
+    REQUIRE(c.sds[0].dst_ssi == 1001);
+    REQUIRE(c.sds[0].deciphered);
+}
+
+TEST_CASE("DMO receiver leaves DM-2-A data alone without the key", "[dmo][crypto]")
+{
+    capture c;
+    const uint8_t wrong[10] = { 0x11 };
+    keyring none = { nullptr, 0 }, bad = { wrong, 0 };
+
+    crypt_rx(c, none);
+    send_sds(c, "secret");
+    REQUIRE(c.texts.empty());
+
+    capture d;
+    crypt_rx(d, bad);
+    send_sds(d, "secret");
+    for (auto &t : d.texts)
+        REQUIRE(t != "secret");
+}
+
+TEST_CASE("DMO receiver follows the TVP of a DM-2-A call", "[dmo][crypto]")
+{
+    capture c;
+    keyring kr = { test_sck, 0 };
+    struct dmo_scn s;
+    uint8_t l3[512], tch[432];
+    struct scn_msg m;
+    const uint32_t tvps = 0x1234567;
+
+    crypt_rx(c, kr);
+    scn_init(&s, on_slot, &c, 0x7654321);
+    scn_set_crypto(&s, 0, 0, test_sck, test_cn);
+    for (unsigned i = 0; i < 8; i++)
+        scn_idle(&s);
+    scn_goto(&s, 1, 1);
+    /* DM-SETUP in slots 1 and 3 of two frames, all with TVPS */
+    std::memset(&m, 0, sizeof(m));
+    m.msg_type = 8;
+    m.l3 = l3;
+    m.l3_bits = scn_l3_setup(l3, true, 1);
+    m.sdu_off = 21;
+    s.tvp = tvps;
+    unsigned setup_fn = 0;
+    for (unsigned f = 0; f < 2; f++) {
+        m.frame_countdown = (uint8_t)(1 - f);
+        while (s.tn != 1)
+            scn_idle(&s);
+        setup_fn = s.fn;
+        scn_dsb(&s, &m);
+        scn_idle(&s);
+        scn_dsb(&s, &m);
+        scn_idle(&s);
+    }
+    /* traffic in slot 1 of the next frames: frame Y has TVPS + 1 in slot 1 */
+    REQUIRE(s.fn == setup_fn % 18 + 1);
+    REQUIRE(s.fn < 4); /* the test stays away from frames 6, 12 and 18 */
+    for (unsigned k = 0; k < 3; k++) {
+        scn_tch_pattern(tch, s.fn);
+        scn_tch(&s, tch);
+        for (unsigned i = 0; i < 3; i++)
+            scn_idle(&s);
+    }
+    REQUIRE(c.traffic.size() == 3);
+    REQUIRE(c.calls.size() >= 1);
+    REQUIRE(c.calls[0].encrypted);
+    for (unsigned k = 0; k < 3; k++) {
+        uint8_t ks[(353 + 7) / 8];
+        uint32_t tvp = tvps + 1 + 4 * k;
+
+        REQUIRE(c.traffic[k].ks.size() == 353);
+        REQUIRE(tetra_tea_generate(TETRA_TEA1, tvp, s.eck, sizeof(ks), ks));
+        for (unsigned i = 0; i < 353; i++)
+            REQUIRE(c.traffic[k].ks[i] == ((ks[i >> 3] >> (7 - (i & 7))) & 1));
+    }
+}
+#endif

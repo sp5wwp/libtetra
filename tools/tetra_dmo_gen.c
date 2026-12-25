@@ -251,7 +251,7 @@ static unsigned set_up(struct dmo_scn *s, struct scn_msg *m, unsigned nfrag,
 static void text(struct dmo_scn *s)
 {
     static uint8_t l3[256];
-    struct scn_msg m = { 22, 0, false, l3, 0 }; /* DM-SDS UDATA */
+    struct scn_msg m = { 22, 0, false, l3, 0, 0 }; /* DM-SDS UDATA */
     unsigned nfrag, off;
 
     memset(l3, 0, sizeof(l3));
@@ -276,7 +276,7 @@ static void text(struct dmo_scn *s)
 static void talk(struct dmo_scn *s, struct flow *fl, unsigned frames)
 {
     uint8_t l3[64], t4[432], a[TETRA_SPEECH_BITS], b[TETRA_SPEECH_BITS];
-    struct scn_msg occ = { 13, 0, false, l3, 0 };
+    struct scn_msg occ = { 13, 0, false, l3, 0, 0 };
 
     occ.l3_bits = scn_l3_setup(l3, true, 1);
     for (unsigned k = 0; k < frames; k++) {
@@ -308,7 +308,7 @@ static void ceased(struct dmo_scn *s)
     uint8_t l3[64];
 
     for (unsigned f = 0; f < 2; f++) {
-        struct scn_msg c = { 15, (uint8_t)(1 - f), false, l3, 0 };
+        struct scn_msg c = { 15, (uint8_t)(1 - f), false, l3, 0, 0 };
 
         c.l3_bits = scn_l3_tx_ceased(l3, 1);
         to_slot(s, 1);
@@ -321,7 +321,7 @@ static void ceased(struct dmo_scn *s)
 static void reserve(struct dmo_scn *s, uint8_t from, uint8_t to)
 {
     uint8_t l3[64];
-    struct scn_msg m = { 0, 0, false, l3, 0 };
+    struct scn_msg m = { 0, 0, false, l3, 0, 0 };
 
     for (int rem = from; rem >= to; rem--) {
         uint8_t target = s->fn < 6 ? 6 : (s->fn < 12 ? 12 : 18);
@@ -339,7 +339,7 @@ static void reserve(struct dmo_scn *s, uint8_t from, uint8_t to)
 static void run_flow(struct dmo_scn *s, struct rec *r, struct flow *fl)
 {
     uint8_t l3[64];
-    struct scn_msg setup = { 8, 0, false, l3, 0 };
+    struct scn_msg setup = { 8, 0, false, l3, 0, 0 };
 
     setup.l3_bits = scn_l3_setup(l3, true, 1);
     fl->speech = 0;

@@ -35,6 +35,13 @@ struct dmo_scn {
     bool no_dst;       /* gateway message from a DM-MS: source only */
     bool no_src;       /* gateway message from the gateway: no source */
     bool pseudo;       /* pseudo SSIs: no MNI through a gateway */
+    /* air interface encryption of the SYNC PDUs (scn_set_crypto), 0: DM-1 */
+    uint8_t aie;       /* 2: DM-2-A, 3: DM-2-B (set after scn_set_crypto) */
+    uint8_t ksg;       /* 0: TEA1 */
+    uint8_t key_no;    /* 0: SCK 1 */
+    uint32_t tvp;      /* of the current slot, sent in each SYNC PDU */
+    bool tvp_run;      /* tvp goes up by 1 every slot (else set by the caller) */
+    uint8_t eck[10];   /* TB6(SCK, CN, src) */
 };
 
 /* Layer 2/3 description of one DMAC-SYNC / DMAC-DATA message. */
@@ -44,7 +51,12 @@ struct scn_msg {
     bool no_src;       /* DMAC-DATA without source address */
     const uint8_t *l3; /* packed bits after the message type */
     unsigned l3_bits;
+    unsigned sdu_off;  /* DM-2-A: where the DM-SDU starts in l3 */
 };
+
+/* DM-2-A from now on: SCK sck (80 bits), carrier number cn, ECK for s->src */
+void scn_set_crypto(struct dmo_scn *s, uint8_t ksg, uint8_t key_no,
+                    const uint8_t sck[10], uint16_t cn);
 
 void scn_init(struct dmo_scn *s, scn_slot_cb cb, void *user, uint32_t seed);
 

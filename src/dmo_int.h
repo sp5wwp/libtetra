@@ -86,6 +86,21 @@ static inline void soft_add(int8_t *a, const int8_t *b, unsigned n)
         a[i] = (int8_t)((a[i] + b[i]) / 2);
 }
 
+/* Air interface encryption (src/dmo_crypto.c). buf is changed in place. */
+bool dmo_decipher(struct tetra_dmo_rx *rx, struct tetra_dmo_hdr *h, uint8_t *buf,
+                  unsigned msg, unsigned end, unsigned kss, uint32_t tvp, uint32_t ssi);
+bool dmo_decipher_slot(struct tetra_dmo_rx *rx, struct tetra_dmo_hdr *h, uint8_t *buf,
+                       unsigned msg, unsigned end, unsigned kss, uint32_t ssi);
+bool dmo_decipher_frag(struct tetra_dmo_rx *rx, const struct tetra_dmo_hdr *h,
+                       uint8_t *buf, unsigned start, unsigned end, unsigned kss);
+#if TETRA_ENABLE_CRYPTO
+bool dmo_slot_tvp(const struct tetra_dmo_rx *rx, uint32_t *tvp);
+#endif
+void dmo_crypt_sync(struct tetra_dmo_rx *rx, const struct tetra_dmo_hdr *h);
+void dmo_crypt_end(struct tetra_dmo_rx *rx);
+void dmo_crypt_stch(struct tetra_dmo_rx *rx, struct tetra_dmo_hdr *h);
+const uint8_t *dmo_crypt_traffic(struct tetra_dmo_rx *rx);
+
 /* Helpers (src/dmo_rx.c) */
 void dmo_emit(struct tetra_dmo_rx *rx, struct tetra_event *ev);
 bool dmo_addressed(const struct tetra_dmo_rx *rx, uint32_t ssi);

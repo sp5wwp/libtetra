@@ -9,12 +9,20 @@
  * Feed it the demodulated bit stream of the DM carrier, including the
  * silence between bursts. It synchronises on DM synchronisation bursts,
  * tracks the channel state and reports calls, short data and traffic
- * through the event callback. Air interface encryption is not supported.
+ * through the event callback.
+ *
+ * Air interface encryption (EN 300 396-6): with TETRA_ENABLE_CRYPTO, the
+ * classes DM-2-A and DM-2-B are decrypted on reception when the
+ * application gives the static cipher keys (tetra_dmo_set_key_provider) and
+ * the carrier number (tetra_dmo_set_carrier): signalling, short data and
+ * speech, TEA1 to TEA3, direct MS-MS operation. Not: DM-2-C (encrypted
+ * addresses), TEA4, calls through a repeater or gateway.
  */
 
 #include <stddef.h>
 #include <stdint.h>
 #include <tetra/tetra_common.h>
+#include <tetra/tetra_crypto.h>
 #include <tetra/tetra_speech.h>
 
 #ifdef __cplusplus
@@ -40,6 +48,13 @@ struct tetra_dmo_hdr {
     uint32_t dst;
     uint32_t src;
     uint32_t mni;
+    /* encryption (EN 300 396-6): the TVP of the slot, KSG and key number of
+     * the SYNC PDU, and whether the encrypted parts could be decrypted */
+    uint32_t tvp;
+    uint8_t ksg;     /* 0 TEA1, 1 TEA2, 2 TEA3, 3 TEA4 */
+    uint8_t key_no;  /* 0 = SCK 1 */
+    bool clear;      /* readable: not encrypted, or decrypted */
+    uint16_t dst_pos; /* bit of the destination address in the PDU, 0 none */
 };
 
 struct tetra_dmo_frag {
@@ -115,6 +130,23 @@ struct tetra_dmo_rx {
 
     uint8_t blk[2][34];
     uint8_t sync_pdu[24]; /* SCH/S + SCH/H, 184 bits */
+    uint32_t slots; /* slots since the start, for the TVP */
+#if TETRA_ENABLE_CRYPTO
+    struct {
+        bool (*provider)(void *user, unsigned sck_no, enum tetra_tea_algorithm alg,
+                         uint8_t ck[TETRA_TEA_KEY_BYTES]);
+        void *user;
+        uint16_t cn;  /* carrier number, for TB6 */
+        bool have_cn;
+        /* the transmission: TVP of slot tvp_slot, key of its SYNC PDUs */
+        bool tvp_valid;
+        uint32_t tvp;
+        uint32_t tvp_slot;
+        uint8_t aie, ksg, key_no;
+        uint32_t ssi; /* source of DM-SETUP, DM-CONNECT ACK, DM-OCCUPIED */
+        uint8_t ks[353]; /* the traffic keystream of a slot */
+    } crypt;
+#endif
     int8_t tch[TETRA_TCH_BITS];
     /*
      * Fragmented message. Through a repeater each fragment comes on the
@@ -200,6 +232,35 @@ bool tetra_dmo_locked(const struct tetra_dmo_rx *rx);
  * @return count, wraps around.
  */
 uint32_t tetra_dmo_crc_ok(const struct tetra_dmo_rx *rx);
+
+#if TETRA_ENABLE_CRYPTO
+/**
+ * Application-supplied static cipher key (SCK) selector for DMO.
+ *
+ * @param user: as given to tetra_dmo_set_key_provider().
+ * @param sck_no: the SCK number signalled on the air, 1 to 30.
+ * @param alg: the algorithm signalled with it.
+ * @param ck: the 80-bit key to fill in. It is copied by the receiver.
+ * @return false when there is no such key.
+ */
+typedef bool (*tetra_dmo_key_provider)(void *user, unsigned sck_no,
+                                       enum tetra_tea_algorithm alg,
+                                       uint8_t ck[TETRA_TEA_KEY_BYTES]);
+
+/**
+ * \brief The SCK selector for decrypting DM-2-A and DM-2-B on reception.
+ */
+void tetra_dmo_set_key_provider(struct tetra_dmo_rx *rx,
+                                tetra_dmo_key_provider provider, void *user);
+
+/**
+ * \brief The carrier number of the DM channel, which enters the key (TB6).
+ *
+ * @param cn: (f - band * 100 MHz - offset) / 25 kHz, 0 to 3999, as the
+ * main carrier of TMO (TS 100 392-15).
+ */
+void tetra_dmo_set_carrier(struct tetra_dmo_rx *rx, uint16_t cn);
+#endif
 
 #ifdef __cplusplus
 }

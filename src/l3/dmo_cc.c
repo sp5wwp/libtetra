@@ -71,6 +71,7 @@ static void emit_call(struct tetra_dmo_rx *rx, enum tetra_call_what what,
 
 static void end_call(struct tetra_dmo_rx *rx, uint8_t cause)
 {
+    dmo_crypt_end(rx);
     if (rx->in_call)
         emit_call(rx, TETRA_CALL_RELEASE, cause);
     rx->in_call = false;
@@ -178,7 +179,7 @@ static void circuit_msg(struct tetra_dmo_rx *rx, const struct tetra_dmo_hdr *h,
     circuit = br_get(b, 4);
     br_skip(b, 4);
     prio = br_get(b, 2);
-    if (h->aie == 0) {
+    if (h->clear) {
         e2e = br_get(b, 1);
         group = br_get(b, 1);
     }
@@ -236,7 +237,7 @@ static void tx_ceased(struct tetra_dmo_rx *rx, const struct tetra_dmo_hdr *h,
     if (br_get(b, 1))
         br_skip(b, 12);
     rx->priority = (uint8_t)br_get(b, 2);
-    if (h->aie == 0)
+    if (h->clear)
         cause = br_get(b, 4);
     set_chan(rx, TETRA_DMO_RESERVED, h->src, h->mni);
     if (rx->in_call && rx->traffic) {
@@ -278,7 +279,7 @@ static void reserved(struct tetra_dmo_rx *rx, const struct tetra_dmo_hdr *h,
 static void dm_info(struct tetra_dmo_rx *rx, const struct tetra_dmo_hdr *h,
                     struct bitrd *b)
 {
-    if (h->aie != 0 || br_get(b, 3) != 0)
+    if (!h->clear || br_get(b, 3) != 0)
         return;
     br_skip(b, 24); /* MNI part of the TSI */
     uint32_t ssi = br_get(b, 24);
@@ -301,7 +302,7 @@ static bool gateway(struct tetra_dmo_rx *rx, const struct tetra_dmo_hdr *h,
     struct tetra_call *k = &ev.u.call;
     unsigned subtype = br_get(b, 5);
 
-    if (h->aie != 0 || b->err)
+    if (!h->clear || b->err)
         return false;
     if (subtype == DM_GRELEASE) {
         unsigned cause = br_get(b, 4);
@@ -369,10 +370,11 @@ static void sds(struct tetra_dmo_rx *rx, const struct tetra_dmo_hdr *h,
 
     if (!s->addressed && !rx->cfg.promiscuous)
         return;
-    if (h->aie != 0) {
+    if (!h->clear) {
         emit_pdu(rx, h, b->buf, b->pos, b->end);
         return;
     }
+    s->deciphered = h->aie != 0;
     if (!complete) {
         dmo_emit(rx, &ev);
         return;
@@ -466,7 +468,7 @@ void dmo_l3(struct tetra_dmo_rx *rx, const struct tetra_dmo_hdr *h,
         emit_call(rx, TETRA_CALL_SETUP, 0);
         break;
     case DM_RELEASE: {
-        unsigned cause = h->aie == 0 ? br_get(&b, 4) : 0;
+        unsigned cause = h->clear ? br_get(&b, 4) : 0;
 
         end_call(rx, (uint8_t)cause);
         set_chan(rx, TETRA_DMO_FREE, 0, 0);
@@ -516,6 +518,10 @@ static void emit_traffic(struct tetra_dmo_rx *rx, const int8_t *bits,
     t->half[0] = h1;
     t->half[1] = h2;
     t->bits = bits;
+    /* DM-2-A, DM-2-B: the keystream of this slot (direct operation: the
+     * slot is the current one), removed by tetra_speech_decode() */
+    if (rx->call_encrypted && rx->circuit_type == 0 && !dmo_repeated(rx))
+        t->cipher_keystream = dmo_crypt_traffic(rx);
     dmo_emit(rx, &ev);
     /* dmo_emit() reports the current slot; the traffic keeps its own */
 }

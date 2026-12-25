@@ -31,6 +31,7 @@ static bool parse_addr(struct bitrd *b, struct tetra_dmo_hdr *h,
                        uint32_t default_src)
 {
     h->dst_type = (uint8_t)br_get(b, 2);
+    h->dst_pos = h->dst_type != ADDR_NONE ? (uint16_t)b->pos : 0; /* DM-2-B decrypts it */
     h->dst = h->dst_type != ADDR_NONE ? br_get(b, 24) : 0;
     h->src_type = (uint8_t)br_get(b, 2);
     h->src = h->src_type != ADDR_NONE ? br_get(b, 24) : default_src;
@@ -228,7 +229,11 @@ void dmo_mac_sync(struct tetra_dmo_rx *rx, const uint8_t *pdu)
     slot = br_get(&b, 2);
     frame = br_get(&b, 5);
     h.aie = (uint8_t)br_get(&b, 2);
-    br_skip(&b, 39);
+    h.clear = h.aie == 0;
+    h.tvp = br_get(&b, 29); /* encryption: reserved with DM-1 */
+    br_skip(&b, 1);
+    h.ksg = (uint8_t)br_get(&b, 4);
+    h.key_no = (uint8_t)br_get(&b, 5);
 
     set_time(rx, slot, frame, !h.master_link);
     repeater_heard(rx, h.comm_type, false);
@@ -260,6 +265,11 @@ void dmo_mac_sync(struct tetra_dmo_rx *rx, const uint8_t *pdu)
         return;
 
     unsigned msg_start = b.pos - 5;
+
+    /* DM-2-A, DM-2-B: the TVP of the transmission, then the parts that are
+     * encrypted (pdu is rx->sync_pdu, decrypted in place) */
+    dmo_crypt_sync(rx, &h);
+    dmo_decipher(rx, &h, (uint8_t *)pdu, msg_start, end, 0, h.tvp, h.src);
 
     if (h.frag) {
         struct tetra_dmo_frag *f = dmo_frag(rx);
@@ -303,6 +313,8 @@ static int mac_data(struct tetra_dmo_rx *rx, enum dmo_lchan ch,
         return flags; /* null PDU */
     h.frame_countdown = (uint8_t)br_get(&b, 2);
     h.aie = (uint8_t)br_get(&b, 2);
+    h.clear = h.aie == 0;
+    dmo_crypt_stch(rx, &h); /* KSG and key of the transaction's SYNC PDUs */
     /* DMAC-DATA does not say how it is relayed: as the transaction's SYNC */
     h.comm_type = rx->comm;
     h.relay = rx->relay;
@@ -321,6 +333,11 @@ static int mac_data(struct tetra_dmo_rx *rx, enum dmo_lchan ch,
 
     unsigned msg_start = b.pos - 5;
 
+    /* the TVP of this slot, on STCH the key of the call's source (A.3.1.1),
+     * the second half from KSS(216). blk is rx->blk[], decrypted in place */
+    dmo_decipher_slot(rx, &h, (uint8_t *)blk, msg_start, end, ch == DMO_STCH2 ? 216 : 0,
+                      ch == DMO_SCH_F && h.src_type != ADDR_NONE ? h.src : rx->master_ssi);
+
     if (h.frag && ch == DMO_STCH1 && half2) {
         /* DMAC-DATA + DMAC-END in one stolen slot */
         dmo_frag_abort(rx);
@@ -335,8 +352,8 @@ static int mac_data(struct tetra_dmo_rx *rx, enum dmo_lchan ch,
 }
 
 /* DMAC-FRAG / DMAC-END, tables 24 and 25. */
-static void mac_frag_end(struct tetra_dmo_rx *rx, const uint8_t *blk,
-                         unsigned nbits)
+static void mac_frag_end(struct tetra_dmo_rx *rx, enum dmo_lchan ch,
+                         const uint8_t *blk, unsigned nbits)
 {
     struct tetra_dmo_frag *f = dmo_frag(rx);
     unsigned end_pdu = bit_at(blk, 2);
@@ -345,6 +362,11 @@ static void mac_frag_end(struct tetra_dmo_rx *rx, const uint8_t *blk,
 
     if (!f->active)
         return;
+    /* encrypted: all after the 4 header bits, with the TVP of this slot and
+     * the key of the source of the DMAC-SYNC that started the message */
+    if ((f->hdr.aie == 2 || f->hdr.aie == 3) && f->hdr.clear &&
+        !dmo_decipher_frag(rx, &f->hdr, (uint8_t *)blk, 4, end, ch == DMO_STCH2 ? 216 : 0))
+        f->hdr.clear = false;
     if (!frag_append(rx, blk, 4, end))
         return;
     if (end_pdu) {
@@ -375,7 +397,7 @@ int dmo_mac_dnb(struct tetra_dmo_rx *rx, enum dmo_lchan ch, const uint8_t *blk,
         return mac_data(rx, ch, blk, nbits);
     case 1:
         if (ch != DMO_STCH1)
-            mac_frag_end(rx, blk, nbits);
+            mac_frag_end(rx, ch, blk, nbits);
         return 0;
     case 3:
         /* DMAC-U-SIGNAL: U-plane signalling for the application */

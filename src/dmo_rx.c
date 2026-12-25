@@ -101,6 +101,7 @@ static void set_lock(struct tetra_dmo_rx *rx, bool locked)
 
 static void advance_time(struct tetra_dmo_rx *rx)
 {
+    rx->slots++; /* the TVP of encryption goes up every slot */
     if (++rx->t.tn > 4) {
         rx->t.tn = 1;
         if (++rx->t.fn > 18)

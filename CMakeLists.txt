@@ -80,6 +80,7 @@ endif()
 add_library(tetra STATIC
     src/common.c
     src/dmo_rx.c
+    src/dmo_crypto.c
     src/l1/burst.c
     src/l1/l1.c
     src/l2/coding.c

@@ -281,6 +281,7 @@ struct tetra_sds {
     uint16_t status;     /**< Pre-coded status value. */
     const uint8_t *data; /**< Packed payload (UDD1..4), MSB first. */
     uint16_t nbits;      /**< Payload length in bits. */
+    bool deciphered;     /**< DMO: sent with air interface encryption, decrypted. */
 };
 
 /** Content of one half of a traffic slot. */
