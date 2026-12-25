@@ -25,6 +25,12 @@
 
 /* Burst offsets tried, nearest first. */
 static const int8_t search_order[] = { 0, -2, 2, -4, 4 };
+
+/* Wrap-safe "wr has reached target" for the 32-bit bit counters. */
+static inline bool bits_reached(uint32_t wr, uint32_t target)
+{
+    return (int32_t)(wr - target) >= 0;
+}
 /* Empty slots before the timing reference is dropped (about 4 s). */
 #define LOCK_LOSS_SLOTS 288
 
@@ -355,7 +361,7 @@ static __attribute__((noinline)) void cand_check(struct tetra_dmo_rx *rx)
 static __attribute__((noinline)) void slots_due(struct tetra_dmo_rx *rx)
 {
     while (rx->locked &&
-           rx->core.wr >= rx->slot_start + SLOT_BITS + 2 * TIMING_SEARCH) {
+           bits_reached(rx->core.wr, rx->slot_start + SLOT_BITS + 2 * TIMING_SEARCH)) {
         locked_slot(rx);
         if (!rx->locked)
             break;
@@ -372,10 +378,10 @@ static inline void push_one(struct tetra_dmo_rx *rx, int8_t s)
     if (!rx->cand && rxcore_sync_hit(&rx->core))
         sync_hit(rx);
     if (rx->cand &&
-        rx->core.wr >= rx->cand_start + SLOT_BITS + 2 * TIMING_SEARCH)
+        bits_reached(rx->core.wr, rx->cand_start + SLOT_BITS + 2 * TIMING_SEARCH))
         cand_check(rx);
     if (rx->locked &&
-        rx->core.wr >= rx->slot_start + SLOT_BITS + 2 * TIMING_SEARCH)
+        bits_reached(rx->core.wr, rx->slot_start + SLOT_BITS + 2 * TIMING_SEARCH))
         slots_due(rx);
 }
 

@@ -1306,3 +1306,31 @@ TEST_CASE("TMO receiver drops the lock for another cell's sync burst", "[tmo]")
     REQUIRE(tetra_tmo_locked(&c.rx));
     REQUIRE(tetra_tmo_cell(&c.rx)->colour_code == CC + 1);
 }
+
+TEST_CASE("TMO receiver keeps its lock across the 32-bit bit counter wrap",
+          "[tmo]")
+{
+    static capture c;
+
+    init(c);
+    c.rx.locked = true;
+    c.rx.t.tn = 1;
+    c.rx.t.fn = 1;
+    c.rx.t.mn = 1;
+    /*
+     * Just after a processed slot, with the next slot not due yet. The ring
+     * is silent, so if the wrapped slot_start makes slots_due() run it walks
+     * the wrapped slots and drops the lock immediately instead of spinning.
+     */
+    c.rx.core.wr = 0xFFFFFFFEu;
+    c.rx.slot_start = 0xFFFFFFF0u;
+
+    const uint8_t bit = 0;
+
+    tetra_tmo_push_bits(&c.rx, &bit, 1);
+
+    REQUIRE(c.rx.core.wr == 0xFFFFFFFFu);
+    REQUIRE(tetra_tmo_locked(&c.rx));
+    REQUIRE(c.unlocks == 0);
+    REQUIRE(c.rx.bad_slots == 0);
+}
