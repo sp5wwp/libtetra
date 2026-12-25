@@ -754,3 +754,33 @@ TEST_CASE("DMO: encrypted call from transmitter to receiver (DM-2-A, TEA1)", "[d
     }
 }
 #endif
+
+TEST_CASE("DMO receiver keeps its lock across the 32-bit bit counter wrap",
+          "[dmo]")
+{
+    static capture c;
+    struct tetra_rx_config k = promisc();
+
+    k.cb = on_event;
+    k.user = &c;
+    tetra_dmo_init(&c.rx, &k);
+    c.rx.locked = true;
+    c.rx.t.tn = 1;
+    c.rx.t.fn = 1;
+    c.rx.t.mn = 1;
+    /*
+     * Just after a processed slot, with the next slot not due yet. The ring
+     * is silent, so if the wrapped slot_start makes slots_due() run it walks
+     * the wrapped slots and drops the lock immediately instead of spinning.
+     */
+    c.rx.core.wr = 0xFFFFFFFEu;
+    c.rx.slot_start = 0xFFFFFFF0u;
+
+    const uint8_t bit = 0;
+
+    tetra_dmo_push_bits(&c.rx, &bit, 1);
+
+    REQUIRE(c.rx.core.wr == 0xFFFFFFFFu);
+    REQUIRE(tetra_dmo_locked(&c.rx));
+    REQUIRE(c.rx.idle_slots == 0);
+}
