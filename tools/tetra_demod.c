@@ -225,6 +225,11 @@ static void run(struct demod *d, int flush)
                              (d->pwr_slow + 1e-9);
 
                 d->rot += d->gain_rot * e;
+                /* pi/4-DQPSK looks the same a quarter turn per symbol
+                 * further: keep the rotation within +-pi/4 per symbol
+                 * (+-2250 Hz), the range acquire() gives, so a loop that
+                 * wandered off in noise settles on the right state */
+                d->rot = remainder(d->rot, M_PI / 2);
                 d->t_next -= d->gain_ted * ted * d->sps;
             }
             emit(d, w);
@@ -261,6 +266,18 @@ static void push(struct demod *d, float complex s)
         d->osc /= cabs(d->osc);
         d->osc_renorm = 0;
     }
+}
+
+/* The loops and the mixer, after d->fs is known: off is the carrier position. */
+static void demod_setup(struct demod *d, double off)
+{
+    rrc_init();
+    d->sps = d->fs / SYMRATE;
+    d->osc = 1.0;
+    d->osc_step = cexp(-I * 2.0 * M_PI * off / d->fs);
+    d->t_next = RRC_SPAN * d->sps + 1;
+    d->gain_ted = 0.02;
+    d->gain_rot = 0.01;
 }
 
 static void usage(const char *p)
@@ -350,13 +367,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    rrc_init();
-    d.sps = d.fs / SYMRATE;
-    d.osc = 1.0;
-    d.osc_step = cexp(-I * 2.0 * M_PI * off / d.fs);
-    d.t_next = RRC_SPAN * d.sps + 1;
-    d.gain_ted = 0.02;
-    d.gain_rot = 0.01;
+    demod_setup(&d, off);
 
     for (;;) {
         float complex s;
