@@ -784,3 +784,28 @@ TEST_CASE("DMO receiver keeps its lock across the 32-bit bit counter wrap",
     REQUIRE(tetra_dmo_locked(&c.rx));
     REQUIRE(c.rx.idle_slots == 0);
 }
+
+TEST_CASE("DMO receiver decodes the reference scenario across the bit counter wrap",
+          "[dmo]")
+{
+    /* the counter wraps at the start, within a slot, at a slot boundary and
+     * in the middle of the scenario */
+    const uint32_t before[] = { 1, 300, 510, 5000, 40000, 100000 };
+
+    for (uint32_t b : before) {
+        static capture c;
+        struct tetra_rx_config k = promisc();
+        struct dmo_scn s;
+
+        CAPTURE(b);
+        c = capture();
+        k.cb = on_event;
+        k.user = &c;
+        tetra_dmo_init(&c.rx, &k);
+        c.rx.core.wr = 0u - b;
+        scn_init(&s, on_slot, &c, 0x1234567);
+        const unsigned sent = scn_run_reference(&s);
+        REQUIRE(c.rx.core.wr < b + 200000u); /* it did wrap */
+        check_reference(c, sent);
+    }
+}

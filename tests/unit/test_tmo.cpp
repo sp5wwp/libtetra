@@ -1334,3 +1334,33 @@ TEST_CASE("TMO receiver keeps its lock across the 32-bit bit counter wrap",
     REQUIRE(c.unlocks == 0);
     REQUIRE(c.rx.bad_slots == 0);
 }
+
+TEST_CASE("TMO receiver decodes a whole downlink across the bit counter wrap",
+          "[tmo]")
+{
+    tmo_gen g;
+    static capture ref, c;
+
+    for (unsigned i = 0; i < 4 * 18 * 6; i++)
+        gen_slot(g);
+    init(ref);
+    tetra_tmo_push_bits(&ref.rx, g.bits.data(), g.bits.size());
+    REQUIRE(ref.locks == 1);
+    REQUIRE(ref.rx.crc_ok > 0);
+
+    /* the counter wraps at the start, within a slot, at a slot boundary and
+     * a few multiframes in: the same blocks as without the wrap */
+    const uint32_t before[] = { 1, 100, 509, 510, 5000, 30000, 60000 };
+
+    for (uint32_t b : before) {
+        CAPTURE(b);
+        c = capture();
+        init(c);
+        c.rx.core.wr = 0u - b;
+        tetra_tmo_push_bits(&c.rx, g.bits.data(), g.bits.size());
+        REQUIRE(c.locks == ref.locks);
+        REQUIRE(c.unlocks == ref.unlocks);
+        REQUIRE(c.rx.crc_ok == ref.rx.crc_ok);
+        REQUIRE(c.rx.realigned == 0);
+    }
+}
