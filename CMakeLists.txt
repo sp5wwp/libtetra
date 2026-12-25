@@ -197,7 +197,7 @@ if(TETRA_BUILD_TESTS)
     enable_testing()
     find_package(Catch2 3 REQUIRED)
 
-    set(TETRA_TESTS coding dmo sds speech tmo tmo_l3 tmo_ul)
+    set(TETRA_TESTS coding dmo sds speech tmo tmo_l3 tmo_ul wav)
     if(TETRA_ENABLE_CRYPTO)
         list(APPEND TETRA_TESTS crypto)
     endif()

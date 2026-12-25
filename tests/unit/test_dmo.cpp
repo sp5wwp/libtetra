@@ -559,7 +559,7 @@ namespace
 {
 
 const uint8_t test_sck[10] = { 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23 };
-const uint16_t test_cn = 1345; /* 433.625 MHz */
+const uint16_t test_cn = 2718; /* a made-up carrier number */
 
 struct keyring {
     const uint8_t *sck;

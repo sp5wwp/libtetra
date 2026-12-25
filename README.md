@@ -458,6 +458,8 @@ are fixed at install time for every program using that copy.
 
 - `tetra_demod`: I/Q recording to bits (`-f` carrier offset in Hz). It
   re-acquires at each burst, so TMO uplink and DMO recordings work too.
+  WAV files must hold 16-bit stereo PCM (I, Q), in the plain or the
+  WAVE_FORMAT_EXTENSIBLE header that many SDR programs write.
 - `tetra_rx`: prints decoded events, optionally writes speech frames.
 - `tetra_gen`: synthetic DMO signal (bits or I/Q).
 - `tetra_tmo_gen`, `tetra_dmo_gen`: TMO downlink, or DMO channel (direct,

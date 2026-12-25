@@ -25,6 +25,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "wav.h"
+
 #define SYMRATE 18000.0
 #define RRC_ALPHA 0.35
 #define RRC_SPAN 4  /* symbols on each side */
@@ -261,42 +263,6 @@ static void push(struct demod *d, float complex s)
     }
 }
 
-static int wav_header(FILE *f, double *fs)
-{
-    uint8_t h[12], ck[8];
-    uint16_t fmt = 0, ch = 0, bits = 0;
-    uint32_t rate = 0;
-
-    if (fread(h, 1, 12, f) != 12 || memcmp(h, "RIFF", 4) ||
-        memcmp(h + 8, "WAVE", 4))
-        return -1;
-    while (fread(ck, 1, 8, f) == 8) {
-        uint32_t len = ck[4] | ck[5] << 8 | ck[6] << 16 | (uint32_t)ck[7] << 24;
-
-        if (!memcmp(ck, "fmt ", 4)) {
-            uint8_t b[16];
-
-            if (len < 16 || fread(b, 1, 16, f) != 16)
-                return -1;
-            fmt = b[0] | b[1] << 8;
-            ch = b[2] | b[3] << 8;
-            rate = b[4] | b[5] << 8 | b[6] << 16 | (uint32_t)b[7] << 24;
-            bits = b[14] | b[15] << 8;
-            fseek(f, len - 16 + (len & 1), SEEK_CUR);
-        } else if (!memcmp(ck, "data", 4)) {
-            if (fmt != 1 || ch != 2 || bits != 16) {
-                fprintf(stderr, "wav: need 16-bit stereo PCM\n");
-                return -1;
-            }
-            *fs = rate;
-            return 0;
-        } else {
-            fseek(f, len + (len & 1), SEEK_CUR);
-        }
-    }
-    return -1;
-}
-
 static void usage(const char *p)
 {
     fprintf(stderr,
@@ -367,9 +333,17 @@ int main(int argc, char **argv)
         perror("open");
         return 1;
     }
-    if (in == FMT_WAV && wav_header(fi, &d.fs)) {
-        fprintf(stderr, "bad wav file\n");
-        return 1;
+    if (in == FMT_WAV) {
+        enum wav_result w = wav_iq_header(fi, &d.fs);
+
+        if (w == WAV_FORMAT) {
+            fprintf(stderr, "wav: need 16-bit stereo PCM\n");
+            return 1;
+        }
+        if (w != WAV_OK) {
+            fprintf(stderr, "bad wav file\n");
+            return 1;
+        }
     }
     if (d.fs <= 0) {
         fprintf(stderr, "sample rate required (-r)\n");

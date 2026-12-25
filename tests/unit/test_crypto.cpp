@@ -143,7 +143,7 @@ TEST_CASE("TA61 recovers the SSI from the encrypted short identity",
 TEST_CASE("TB6 derives the DMO key as the Osmocom primitive", "[crypto][tb6][oracle]")
 {
     uint8_t sck[TETRA_TEA_KEY_BYTES] = { 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x32 };
-    const uint16_t cns[] = { 0, 1345, 0xfff };
+    const uint16_t cns[] = { 0, 2718, 0xfff };
     const uint32_t ssis[] = { 0, 2002, 0xabcdef, 0xffffff };
 
     for (uint16_t cn : cns) {
